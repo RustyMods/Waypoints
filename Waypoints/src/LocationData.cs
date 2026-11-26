@@ -1,4 +1,5 @@
 using SoftReferenceableAssets;
+using UnityEngine;
 
 namespace Waypoints;
 
@@ -7,11 +8,15 @@ public class LocationData
     private readonly AssetID AssetID;
     public readonly ZoneData m_data = new();
 
-    public LocationData(string prefabName, string uniqueId, AssetID AssetID)
+    public LocationData(GameObject prefab, string uniqueId)
     {
-        this.AssetID = AssetID;
+        var p = Object.Instantiate(prefab, WaypointsPlugin.root.transform);
+        p.name = uniqueId;
+        AssetLoaderManager.Instance.AddAsset(p, out AssetID id);
+        
+        AssetID = id;
         m_data.m_name = uniqueId;
-        m_data.m_prefabName = prefabName;
+        m_data.m_prefabName = prefab.name;
         LocationManager._locations.Add(this);
         WaypointsPlugin.LogDebug("Registered location: " + uniqueId);
     }

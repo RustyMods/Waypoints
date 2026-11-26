@@ -52,7 +52,7 @@ public static class WaypointManager
     public static void UpdateServerLocationData(ZoneSystem __instance)
     {
         if (!ZNet.instance || !ZNet.instance.IsServer()) return;
-        List<ZoneSystem.LocationInstance> waypoints = __instance.GetLocationList().Where(location => location.m_location.m_prefab.Name.ToLower().Contains("waypoint")).ToList();
+        List<ZoneSystem.LocationInstance> waypoints = __instance.GetLocationList().Where(location => location.m_location.m_prefab.name.ToLower().Contains("waypoint")).ToList();
         m_locationWaypoints.Value = string.Join(";", waypoints.Select(waypoint => WaypointExt.FormatPosition(waypoint.m_position)));
         WaypointsPlugin.LogDebug($"Registered {waypoints.Count} waypoint locations on the server");
     }

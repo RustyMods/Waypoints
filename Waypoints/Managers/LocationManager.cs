@@ -1,5 +1,6 @@
 ﻿using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using BepInEx;
 using HarmonyLib;
 using ServerSync;
@@ -10,10 +11,18 @@ namespace Waypoints;
 
 public static class LocationManager
 {
-    public static readonly CustomSyncedValue<string> GenerateSync = new(ConfigManager.ConfigSync, "WaypointGenerateCommand", "");
-    public static int GeneratedCount = 0;
-    public static int RemovedCount = 0;
     public static readonly List<LocationData> _locations = [];
+
+    [HarmonyPatch(typeof(ZoneSystem), nameof(ZoneSystem.Start))]
+    private static class Register_RPC
+    {
+        private static void Postfix()
+        {
+            ZRoutedRpc.instance.Register<int>(nameof(RPC_Generate), RPC_Generate);
+            ZRoutedRpc.instance.Register<int, bool>(nameof(RPC_Remove), RPC_Remove);
+            ZRoutedRpc.instance.Register<string>(nameof(RPC_ConsoleMessage), RPC_ConsoleMessage);
+        }
+    }
 
     [HarmonyPatch(typeof(ZoneSystem), nameof(ZoneSystem.SetupLocations))]
     private static class Register_Waypoint_Locations
@@ -55,7 +64,7 @@ public static class LocationManager
         if (!ZNet.instance.IsServer())
         {
             context?.LogInfo("Host Only, sending message to server to generate");
-            GenerateSync.Value = "Generate:" + quantity;
+            ZRoutedRpc.instance.InvokeRoutedRPC(nameof(RPC_Generate), quantity);
             return 0;
         }
         int count = 0;
@@ -112,14 +121,14 @@ public static class LocationManager
         if (!ZNet.instance.IsServer())
         {
             Console.instance.LogInfo("Host Only, sending message to server to remove");
-            GenerateSync.Value = $"Remove:{quantity}:{all}";
+            ZRoutedRpc.instance.InvokeRoutedRPC(nameof(RPC_Remove), quantity, all);
             return 0;
         }
 
         List<Vector2s> KeysToRemove = [];
         if (all)
         {
-            KeysToRemove.AddRange(from kvp in ZoneSystem.instance.m_locationInstances where kvp.Value.m_location.m_prefab.Name.ToLower().Contains("waypoint") select kvp.Key);
+            KeysToRemove.AddRange(from kvp in ZoneSystem.instance.m_locationInstances where kvp.Value.m_location.m_prefab.name.ToLower().Contains("waypoint") select kvp.Key);
         }
         else
         {
@@ -132,7 +141,7 @@ public static class LocationManager
                 {
                     var kvp = locationInstances[count];
                     if (kvp.Value.m_placed) continue;
-                    if (!kvp.Value.m_location.m_prefab.Name.ToLower().Contains("waypoint")) continue;
+                    if (!kvp.Value.m_location.m_prefab.name.ToLower().Contains("waypoint")) continue;
                     KeysToRemove.Add(kvp.Key);
                     ++count;
                 }
@@ -149,14 +158,99 @@ public static class LocationManager
         WaypointsPlugin.LogInfo($"Removed {KeysToRemove.Count} waypoint shrine locations");
         return KeysToRemove.Count;
     }
+
+    public static void RPC_Generate(long sender, int quantity)
+    {
+        int count = 0;
+        for (int index = 0; index < quantity; ++index)
+        {
+            foreach (var data in _locations)
+            {
+                var location = data.GetLocation();
+                Vector2s zoneID = ZoneSystem.GetRandomZone(location.m_maxDistance);
+                if (ZoneSystem.instance.m_locationInstances.ContainsKey(zoneID)) continue;
+                Vector3 zonePos = ZoneSystem.GetZonePos(zoneID);
+                if (!location.m_biome.HasFlag(WorldGenerator.instance.GetBiome(zonePos))) continue;
+                if (!location.m_biomeArea.HasFlag(WorldGenerator.instance.GetBiomeArea(zonePos))) continue;
+                var randomPointInZone = ZoneSystem.GetRandomPointInZone(zoneID, Mathf.Max(location.m_exteriorRadius, location.m_interiorRadius));
+                randomPointInZone.y = WorldGenerator.instance.GetHeight(randomPointInZone.x, randomPointInZone.z, out Color mask1);
+                float num1 = randomPointInZone.y - 30f;
+                if (num1 < location.m_minAltitude || num1 > location.m_maxAltitude) continue;
+                if (location.m_inForest)
+                {
+                    float forestFactor = WorldGenerator.GetForestFactor(randomPointInZone);
+                    if (forestFactor < location.m_forestTresholdMin ||
+                        forestFactor > location.m_forestTresholdMax) continue;
+                }
+                WorldGenerator.instance.GetTerrainDelta(randomPointInZone, location.m_exteriorRadius, out float delta, out Vector3 _);
+                if (delta > location.m_maxTerrainDelta || delta < location.m_minTerrainDelta) continue;
+                if (location.m_minDistanceFromSimilar > 0.0 &&
+                    ZoneSystem.instance.HaveLocationInRange(location.m_prefab.m_assetID, location.m_group, randomPointInZone,
+                        location.m_minDistance)) continue;
+                if (location.m_maxDistanceFromSimilar > 0.0 && !ZoneSystem.instance.HaveLocationInRange(
+                        location.m_prefab.m_assetID, location.m_groupMax, randomPointInZone,
+                        location.m_maxDistanceFromSimilar)) continue;
+                float a = mask1.a;
+                if (location.m_minimumVegetation > 0.0 && a <= location.m_minimumVegetation) continue;
+                if (location.m_maximumVegetation < 1.0 && a >= location.m_maximumVegetation) continue;
+                
+                ZoneSystem.instance.RegisterLocation(location, randomPointInZone, false);
+                Console.instance?.LogDebug("Added waypoint shrine location at: " + $"{randomPointInZone.x} , {randomPointInZone.z}");
+                ++count;
+            }
+        }
+        Console.instance?.LogInfo($"Generated {count} new locations");
+        ZRoutedRpc.instance.InvokeRoutedRPC(sender, nameof(RPC_ConsoleMessage), $"Generate {count} new waypoint shrine locations");
+    }
+
+    public static void RPC_ConsoleMessage(long sender, string msg)
+    {
+        Console.instance?.LogInfo(msg);
+    }
+
+    public static void RPC_Remove(long sender, int quantity, bool all)
+    {
+        List<Vector2s> KeysToRemove = [];
+        if (all)
+        {
+            KeysToRemove.AddRange(from kvp in ZoneSystem.instance.m_locationInstances where kvp.Value.m_location.m_prefab.name.ToLower().Contains("waypoint") select kvp.Key);
+        }
+        else
+        {
+            int count = 0;
+            List<KeyValuePair<Vector2s, ZoneSystem.LocationInstance>> locationInstances =
+                ZoneSystem.instance.m_locationInstances.ToList();
+            while (count < quantity)
+            {
+                try
+                {
+                    var kvp = locationInstances[count];
+                    if (kvp.Value.m_placed) continue;
+                    if (!kvp.Value.m_location.m_prefab.name.ToLower().Contains("waypoint")) continue;
+                    KeysToRemove.Add(kvp.Key);
+                    ++count;
+                }
+                catch
+                {
+                    break;
+                }
+            }
+        }
+        foreach (var key in KeysToRemove)
+        {
+            ZoneSystem.instance.m_locationInstances.Remove(key);
+        }
+        Console.instance?.LogInfo($"Removed {KeysToRemove.Count} waypoint shrine locations");
+        ZRoutedRpc.instance.InvokeRoutedRPC(sender, nameof(RPC_ConsoleMessage), $"Remove {KeysToRemove.Count} waypoint shrine locations");
+    }
     
     public static void SetupWayShrineLocation()
     {
         var prefab = WaypointsPlugin._assetBundle.LoadAsset<GameObject>("WaypointLocation");
-        AssetLoaderManager.Instance.AddAsset(prefab, out AssetID id);
         WaypointManager.AddPrefabToSearch("WaypointShrine");
-
-        var meadows = new LocationData(prefab.name, "Meadows_WaypointShrine", id)
+        
+        
+        var meadows = new LocationData(prefab, "Meadows_WaypointShrine")
         {
             m_data =
             {
@@ -170,7 +264,7 @@ public static class LocationManager
             }
         };
 
-        var blackforest = new LocationData(prefab.name , "Blackforest_WaypointShrine", id)
+        var blackforest = new LocationData(prefab , "Blackforest_WaypointShrine")
         {
             m_data =
             {
@@ -184,7 +278,7 @@ public static class LocationManager
             }
         };
 
-        var swamp = new LocationData(prefab.name, "Swamp_WaypointShrine", id)
+        var swamp = new LocationData(prefab, "Swamp_WaypointShrine")
         {
             m_data =
             {
@@ -198,7 +292,7 @@ public static class LocationManager
             }
         };
 
-        var mountains = new LocationData(prefab.name, "Nountain_WaypointShrine", id)
+        var mountains = new LocationData(prefab, "Mountain_WaypointShrine")
         {
             m_data =
             {
@@ -212,7 +306,7 @@ public static class LocationManager
             }
         };
 
-        var plains = new LocationData(prefab.name, "Plains_WaypointShrine", id)
+        var plains = new LocationData(prefab, "Plains_WaypointShrine")
         {
             m_data =
             {
@@ -226,7 +320,7 @@ public static class LocationManager
             }
         };
 
-        var mistlands = new LocationData(prefab.name,"Mistlands_WaypointShrine",id)
+        var mistlands = new LocationData(prefab,"Mistlands_WaypointShrine")
         {
             m_data =
             {
@@ -241,7 +335,7 @@ public static class LocationManager
             }
         };
 
-        var ashlands = new LocationData(prefab.name,"Ashlands_WaypointShrine", id)
+        var ashlands = new LocationData(prefab,"Ashlands_WaypointShrine")
         {
             m_data =
             {
@@ -258,7 +352,7 @@ public static class LocationManager
             }
         };
 
-        var deepnorth = new LocationData(prefab.name, "DeepNorth_WaypointShrine", id)
+        var deepnorth = new LocationData(prefab, "DeepNorth_WaypointShrine")
         {
             m_data =
             {
@@ -276,47 +370,6 @@ public static class LocationManager
                 m_maximumVegetation = 1f
             }
         };
-
-        GenerateSync.ValueChanged += () =>
-        {
-            if (!ZNet.instance || !ZoneSystem.instance) return;
-            if (GenerateSync.Value.IsNullOrWhiteSpace()) return;
-            var parts = GenerateSync.Value.Split(':');
-            var quantity = parts.GetInt(1);
-            if (ZNet.instance.IsServer())
-            {
-                if (quantity <= 0) return;
-                switch (parts.GetString(0))
-                {
-                    case "Generate":
-                        GeneratedCount = Generate(quantity);
-                        WaypointsPlugin.instance.Invoke(nameof(WaypointsPlugin.DelayedGenerateNotice), 1f);
-                        break;
-                    case "Remove":
-                        RemovedCount = Remove(quantity);
-                        WaypointsPlugin.instance.Invoke(nameof(WaypointsPlugin.DelayedRemovedNotice), 1f);
-                        break;
-                    default: return;
-                }
-            }
-            else
-            {
-                switch (parts.GetString(0))
-                {
-                    case "Generated":
-                        WaypointsPlugin.LogDebug($"Server generated {quantity} new waypoint shrines");
-                        Console.instance.LogInfo($"Server generated {quantity} new waypoint shrines");
-                        break;
-                    case "Removed":
-                        WaypointsPlugin.LogDebug($"Server removed {quantity} waypoint shrines");
-                        Console.instance.LogInfo($"Server removed {quantity} waypoint shrines");
-                        break;
-                    default: return;
-                }
-            }
-        };
     }
-
-    
 }
 

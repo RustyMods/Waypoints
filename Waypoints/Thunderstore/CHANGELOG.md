@@ -1,3 +1,10 @@
+## 1.2.5
+- fixed generate & remove commands
+- fixed duplicate location hash warning log
+
+## 1.2.4
+- soft reference get name hotfix
+
 ## 1.2.3
 - loading locations per biome individual to have finer control over placement
 - should fix issue placing waypoints in Ashlands & DeepNorth

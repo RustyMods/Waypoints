@@ -25,7 +25,7 @@ public static partial class Commands
         {
             List<ZoneSystem.LocationInstance> waypoints = ZoneSystem.instance
                 .GetLocationList()
-                .Where(location => location.m_location.m_prefab.Name.ToLower().Contains("waypoint"))
+                .Where(location => location.m_location.m_prefab.name.ToLower().Contains("waypoint"))
                 .ToList();
 
             foreach (Minimap.PinData pin in args.Context.m_findPins) Minimap.instance.RemovePin(pin);

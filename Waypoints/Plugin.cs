@@ -11,7 +11,7 @@ namespace Waypoints;
 public class WaypointsPlugin : BaseUnityPlugin
 {
     internal const string ModName = "Waypoints";
-    internal const string ModVersion = "1.2.3";
+    internal const string ModVersion = "1.2.5";
     internal const string Author = "RustyMods";
     public const string ModGUID = Author + "." + ModName;
 
@@ -20,9 +20,13 @@ public class WaypointsPlugin : BaseUnityPlugin
 
     public static WaypointsPlugin instance = null!;
     public static readonly AssetBundle _assetBundle = GetAssetBundle("waypointbundle_rs");
+    public static GameObject root;
 
     public void Awake()
     {
+        root = new GameObject("root");
+        DontDestroyOnLoad(root);
+        root.SetActive(false);
         instance = this;
         Localizer.Load();
         Configs.Load();
@@ -32,23 +36,7 @@ public class WaypointsPlugin : BaseUnityPlugin
         var assembly = Assembly.GetExecutingAssembly();
         _harmony.PatchAll(assembly);
     }
-
-    public void DelayedGenerateNotice()
-    {
-        LocationManager.GenerateSync.Value = $"Generated:{LocationManager.GeneratedCount}";
-        Invoke(nameof(DelayedLocationCountUpdate), 1f);
-    }
-
-    public void DelayedRemovedNotice()
-    {
-        LocationManager.GenerateSync.Value = $"Removed:{LocationManager.RemovedCount}";
-        Invoke(nameof(DelayedLocationCountUpdate), 1f);
-    }
-
-    public void DelayedLocationCountUpdate()
-    {
-        WaypointManager.UpdateServerLocationData(ZoneSystem.instance);
-    }
+    
 
     private void OnDestroy()
     {
